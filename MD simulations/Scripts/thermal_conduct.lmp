@@ -1,0 +1,68 @@
+# ---------- S0: GK thermal conductivity (NVE) ----------
+units           metal
+atom_style      atomic
+boundary        p p p
+
+# --- inputs ---
+variable Tset equal 300        # K
+variable ns   equal 300000       # test; e.g., 1e7 for ~10 ns at 1 fs
+variable samp equal 10         # sample heat flux every 'samp' steps (~10 fs @ 1 fs dt)
+variable M    equal 100        # correlation length in samples (e.g., 20,000 for 20 ps @ samp=1 fs)
+variable Nfreq equal ${samp}*${M}
+variable prefix string GK
+
+#read_data S0_random_T300_seed12345_relaxed.data
+read_data relax/Random_relaxed.data
+# --- MEAM potential ---
+# Recommended modern style:
+pair_style  meam
+pair_coeff  * * /net/pr2/projects/plgrid/plggncbjmd/Gordana/ThermalConductance/CoNiCrFeMn.meam  Ni Fe Cr Co Mn /net/pr2/projects/plgrid/plggncbjmd/Gordana/ThermalConductance/parameters.meam   Ni Fe Cr Co Mn
+
+# Legacy (works too, but meam/c is generally preferred in recent LAMMPS):
+# pair_style  meam
+# pair_coeff  * * /net/pr2/projects/plgrid/plggncbjmd/Gordana/ThermalConductance/CoNiCrFeMn.meam \
+#                 Ni Fe Cr Co Mn \
+#                 /net/pr2/projects/plgrid/plggncbjmd/Gordana/ThermalConductance/parameters.meam \
+#                 Ni Fe Cr Co Mn
+
+# --- neighbor/timestep ---
+neighbor 1.0 bin
+neigh_modify delay 0 every 1 check yes
+timestep 0.001
+
+# --- brief re-equilibration to Tset ---
+reset_timestep 0
+velocity all scale ${Tset}
+fix NVT all nvt temp ${Tset} ${Tset} 0.1
+thermo_style custom step temp pe ke etotal press
+thermo 100
+run 100
+unfix NVT
+
+# --- switch to NVE for GK sampling ---
+fix NVE all nve
+
+# --- heat flux (many-body compatible) ---
+compute ke all ke/atom
+compute pe all pe/atom
+compute s  all stress/atom NULL
+compute J  all heat/flux ke pe s     # gives c_J[1]=Jx, [2]=Jy, [3]=Jz
+
+# --- correlation of J·J (HCACF) ---
+# Use Nfreq = samp*M (must be multiple of samp and >= samp*M)
+# 'type auto' is valid in recent LAMMPS; keeps normalization consistent.
+fix JJ all ave/correlate ${samp} ${M} ${Nfreq} c_J[1] c_J[2] c_J[3]  type auto file ${prefix}_JJ_T${Tset}.dat ave running
+
+thermo_style custom step temp pe ke etotal press
+thermo 1000
+
+run ${ns}
+
+unfix JJ
+unfix NVE
+
+# NOTE: integrate HCACF offline to get k:
+#  k_alpha = V/(kB T^2) * ∫ <J_alpha(0) J_alpha(t)> dt
+# Use the first plateau region; average x,y,z.
+write_data ${prefix}_postGK_T${Tset}.data
+

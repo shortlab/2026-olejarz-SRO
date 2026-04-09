@@ -1,0 +1,101 @@
+#------------------------------- Random number generator --------------------------------#
+
+  # Initializes random number generator
+
+  variable      rnd equal round(random(0,999999,123456))
+  variable      name loop 1
+  label         RESTART
+#----------------------------------------------------------------------------------------#
+
+#------------------------------ General variables ---------------------------------------#
+ # Simulation variables
+
+  variable                  T         equal     300
+  variable                  T0        equal     0.2*$T
+
+  # Time variables
+
+  variable                  t_eq      equal     2000       # Equlibration time
+  variable                  dt        equal     0.001         # Time step
+  variable                  damp_t    equal     200*${dt}     # Thermostat damping
+  variable                  damp_p    equal     5000*${dt}    # Barostat damping
+
+#----------------------------------------------------------------------------------------#
+
+#------------------------------ Atomic setup  -------------------------------------------#
+
+  units                 metal
+
+  # Define geometry and create atoms.
+
+  atom_style            atomic
+  read_data             Ni.lmp
+  mass                  1       58.6934
+  mass                  2       58.993
+  mass                  3       51.9961
+  mass                  4       55.845
+  mass                  5       54.9380
+
+
+  group                 ini   type    1
+
+  set group ini type/subset 4 39304  ${rnd}
+  group                 remain type   4
+  group ini subtract all  remain
+
+  variable               rnd       equal      round(random(0,999999,0))    # Generates new rnd
+  set group ini type/subset 3 39304  ${rnd}
+  variable               rnd       equal      round(random(0,999999,0))    # Generates new rnd
+  group                 remain2 type   3
+  group ini subtract all  remain remain2
+
+#  set group ini type/subset 5 664459  ${rnd}
+#  variable               rnd       equal      round(random(0,999999,0))    # Generates new rnd
+#  group                 remain3 type   5
+#  group ini subtract all  remain remain2 remain3
+
+  set group ini type/subset 2 39304  ${rnd}
+
+
+  group                 Ni   type    1
+  group                 Co   type    2
+  group                 Fe   type    4
+  group                 Cr   type    3
+  group                 Mn   type    5
+  # Interatomic potential information.
+
+  neigh_modify          delay   0
+  pair_style            meam
+pair_coeff  * * /net/pr2/projects/plgrid/plggncbjmd/Gordana/ThermalConductance/CoNiCrFeMn.meam  Ni Fe Cr Co Mn /net/pr2/projects/plgrid/plggncbjmd/Gordana/ThermalConductance/parameters.meam   Ni Fe Cr Co Mn
+  timestep              ${dt}
+
+#-------------------------- Super cell creation  -------------------------------------#
+
+# Equilibration 1: Simple liquid
+
+  thermo_modify          lost      ignore
+  thermo                 1
+  fix                    p1        all        box/relax   aniso 0.0 vmax 0.001
+  minimize               0.0       0.0        100      200
+  unfix                  p1
+  reset_timestep         0
+  velocity               all       create     ${T}      ${rnd}  mom    yes  rot  yes  dist  gaussian
+  variable               rnd       equal      round(random(0,999999,0))    # Generates new rnd
+  thermo                 100
+  reset_timestep         0
+  thermo_style           custom    step temp etotal pe press vol
+  thermo_modify          lost      ignore
+  reset_timestep         0
+  fix                    f1        all        npt temp   $T  $T  0.1  aniso 0.0 0.0 5.0 fixedpoint 0.0 0.0 0.0
+  run                    ${t_eq}
+  unfix                  f1
+  reset_timestep         0
+  fix                    f1        all        npt temp   $T  $T  0.1  iso 0.0 0.0 5.0 fixedpoint 0.0 0.0 0.0
+  dump               data   all custom ${t_eq}  CoNiCrFeMn_300K.dat id type x y z vx vy vz
+  dump_modify        data   element Co Ni Cr Fe Mn
+  #restart                ${t_eq}       Initial_C_300K.restart
+  run                    ${t_eq}
+
+# --- write relaxed snapshot for downstream runs ---
+ write_data   Random_relaxed.data
+ write_restart Random_relaxed.rst

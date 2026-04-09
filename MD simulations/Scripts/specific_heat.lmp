@@ -1,0 +1,118 @@
+# ---------- Cp from NPT fluctuations (units = metal) ----------
+units           metal
+atom_style      atomic
+boundary        p p p
+neighbor        1.0 bin
+neigh_modify    delay 0 every 1 check yes
+timestep        0.001     # ps (1 fs)
+
+# ---- inputs (override via -var ...) ----
+#variable data  file  S0_random_T775_seed12345_relaxed.data
+variable Tset  equal 300           # K
+variable warm  equal 10000 #100000        # warmup steps (e.g., 100 ps)
+variable prod  equal 30000 #300000        # production steps (e.g., 300 ps)
+variable samp_every equal 100      # sample every 100 steps during production
+
+# ---- read structure ----
+#read_data ../S0_random_T300_seed12345_relaxed.data
+read_data ../relax/Random_relaxed.data
+# ---- species groups by type (1=Ni, 2=Co, 3=Cr, 4=Fe, 5=Mn) ----
+group Ni type 1
+group Co type 2
+group Cr type 3
+group Fe type 4
+group Mn type 5
+
+# ---- masses (g/mol) matching your mapping ----
+mass 1 58.6934    # Ni
+mass 2 58.993     # Co
+mass 3 51.9961    # Cr
+mass 4 55.845     # Fe
+mass 5 54.9380    # Mn
+
+# ---- MEAM (keep 'meam', not meam/c); element order MUST match type IDs above ----
+pair_style  meam
+pair_coeff  * * /net/pr2/projects/plgrid/plggncbjmd/Gordana/ThermalConductance/CoNiCrFeMn.meam  Ni Co Cr Fe Mn  /net/pr2/projects/plgrid/plggncbjmd/Gordana/ThermalConductance/parameters.meam        Ni Co Cr Fe Mn
+
+# ---- counts & alloy molar mass from the actual box ----
+variable N   equal count(all)
+variable nNi equal count(Ni)
+variable nCo equal count(Co)
+variable nCr equal count(Cr)
+variable nFe equal count(Fe)
+variable nMn equal count(Mn)
+
+# average molar mass (g/mol)
+variable Mbar equal (58.6934*${nNi} + 58.993*${nCo} + 51.9961*${nCr} + 55.845*${nFe} + 54.9380*${nMn})/${N}
+
+# constants
+variable kB   equal 8.617333262e-5     # eV/K
+variable eV_per_mol_to_J equal 96485.33212   # J/mol per eV
+variable convPV equal 6.241509e-7      # (bar·Å^3) -> eV  in 'metal' units
+
+# ---- equilibrate at (Tset, p=0) ----
+reset_timestep 0
+thermo_style custom step temp press etotal vol
+thermo 10 #1000
+thermo_modify flush yes
+
+fix EQ all npt temp ${Tset} ${Tset} 0.1 iso 0.0 0.0 1.0
+run ${warm}
+unfix EQ
+
+# ---- production NPT + on-the-fly running averages for Cp ----
+# define variables for thermo quantities
+variable Tnow equal temp
+variable Vnow equal vol
+variable Pnow equal press
+
+# total enthalpy H = Etot + pV (eV)
+variable H  equal etotal + v_Pnow*v_Vnow*v_convPV
+variable H2 equal v_H*v_H
+
+# ave/time setup: ensure Nfreq = samp_every * Nsamp
+variable Nsamp equal floor(${prod}/${samp_every})
+variable Nfreq equal ${samp_every}*${Nsamp}
+
+# collect running averages: <T>, <H>, <H^2>, <V>, <P>
+fix AV all ave/time ${samp_every} 1 ${Nfreq} v_Tnow v_H v_H2 v_Vnow v_Pnow #file CpNPT_T${Tset}.avg ave running
+
+fix NPT all npt temp ${Tset} ${Tset} 0.1 iso 0.0 0.0 1.0
+thermo_style custom step temp press etotal v_H vol
+thermo 2000
+run ${prod}
+unfix NPT
+
+# ---- compute Cp from final running averages (per atom), then convert to J/g·K ----
+# f_AV[1]=<T>, [2]=<H>, [3]=<H^2>, [4]=<V>, [5]=<P>
+variable Tbar  equal f_AV[1]
+variable Hbar  equal f_AV[2]
+variable H2bar equal f_AV[3]
+variable Vbar  equal f_AV[4]
+
+# Cp per atom (eV/K/atom) via fluctuation formula at constant pressure
+variable Cp_atom_eVK equal (v_H2bar - v_Hbar*v_Hbar)/(${N}*${kB}*v_Tbar*v_Tbar)
+
+# Convert to mass-specific Cp in J/(g·K): multiply by (J/mol per eV) and divide by molar mass (g/mol)
+variable Cp_mass_JgK equal v_Cp_atom_eVK * ${eV_per_mol_to_J} / v_Mbar
+
+# density from average volume (optional; g/cc)
+variable rho_gcc equal (${N}*v_Mbar/6.02214076e23)/(v_Vbar*1.0e-24)
+
+# ---- print summary ----
+print "==== Cp (NPT fluctuations) @ ${Tset} K ===="
+print "Counts: N=${N}  (Ni=${nNi}, Co=${nCo}, Cr=${nCr}, Fe=${nFe}, Mn=${nMn})"
+print "Mbar (g/mol) = ${Mbar}"
+print "<T>=${Tbar} K,  <H>=${Hbar} eV,  <H^2>=${H2bar} eV^2,  <V>=${Vbar} Å^3"
+print "Cp_atom = ${Cp_atom_eVK} eV/(atom·K)"
+print "Cp_mass = ${Cp_mass_JgK} J/(g·K)"
+print "rho = ${rho_gcc} g/cc"
+
+# one-line CSV for easy aggregation across T
+fix OUT all print 1 "${Tset},${N},${Mbar},${Tbar},${Hbar},${H2bar},${Vbar},${rho_gcc},${Cp_atom_eVK},${Cp_mass_JgK}"   file CpNPT_summary.csv screen no title "T,N,Mbar,<T>,<H>,<H2>,<V>,rho_gcc,Cp_atom_eV_perK,Cp_mass_J_per_gK"
+run 0
+unfix OUT
+
+# (optional) write final snapshot
+write_data    CpNPT_T${Tset}_final.data
+
